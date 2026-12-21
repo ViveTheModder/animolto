@@ -56,6 +56,7 @@ public class CharaPak {
 		for (int boneCnt = 0; boneCnt < MAX_NUM_BONES; boneCnt++) {
 			pak.read(valBytes);
 			int boneSize = ValueHandler.getVal(valBytes, bigEndian);
+			if (boneSize < 64) break;
 			pak.seek(initBonePos + 10);
 			pak.read(valBytes);
 			int boneIdFromMdl = ValueHandler.getVal(valBytes, bigEndian);

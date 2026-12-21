@@ -35,6 +35,15 @@ public class ValueHandler {
 		if (!bigEndian) bb.order(ByteOrder.LITTLE_ENDIAN);
 		return bb.getFloat();
 	}
+	public static float[] getValArray(byte[] valBytes, boolean bigEndian) {
+		float[] vals = new float[valBytes.length / 4];
+		for (int valCnt = 0; valCnt < vals.length; valCnt++) {
+			byte[] floatBytes = new byte[4];
+			System.arraycopy(valBytes, valCnt * 4, floatBytes, 0, floatBytes.length);
+			vals[valCnt] = getValFloat(floatBytes, bigEndian);
+		}
+		return vals;
+	}
 	public static int getVal(byte[] intBytes, boolean bigEndian) {
 		int numBits = 24, output = 0;
 		for (int i = 0; i < intBytes.length; i++) {

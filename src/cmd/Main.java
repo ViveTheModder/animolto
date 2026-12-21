@@ -3,22 +3,60 @@ package cmd;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.text.SimpleDateFormat;
 import java.util.Date;
-import java.util.Scanner;
-
 import gui.Program;
 
 public class Main {
 	public static final String DT_FORMAT = "yyyy-MM-dd-hh-mm-ss";
+	//NOTE: This method assumes that the CSV starts with a header and ends with a new line (or empty row). It will not work as intended otherwise.
+	private static String[] getRows(File csv) throws IOException {
+		int endOfHeader = 0, rowCnt = 0;
+		RandomAccessFile raf = new RandomAccessFile(csv, "r");
+		byte[] csvBytes = new byte[(int) raf.length()];
+		raf.readFully(csvBytes);
+		for (int pos = 0; pos < csvBytes.length; pos++) {
+			if (csvBytes[pos] == 0x0A) {
+				if (rowCnt == 0) endOfHeader = pos;
+				rowCnt++;
+			}
+		}
+		String[] rows = new String[rowCnt - 1];
+		rowCnt = 0;
+		int next = endOfHeader + 1, prev = endOfHeader + 1;
+		for (int pos = endOfHeader + 1; pos < csvBytes.length; pos++) {
+			if (csvBytes[pos] == 0x0A) {
+				prev = next;
+				next = pos;
+				byte[] rowBytes = new byte[next - prev];
+				next++;
+				System.arraycopy(csvBytes, prev, rowBytes, 0, rowBytes.length);
+				String tmpStr = new String(rowBytes);
+				//Skip comma if present
+				int commaIdx = tmpStr.indexOf(",");
+				if (commaIdx > 0) rows[rowCnt] = tmpStr.substring(commaIdx + 1);
+				else rows[rowCnt] = new String(rowBytes);
+				//Remove newline
+				rows[rowCnt] = rows[rowCnt].substring(0, rows[rowCnt].length() - 1);
+				rowCnt++;
+			}
+		}
+		raf.close();
+		return rows;
+	}
 	public static void main(String[] args) throws IOException {
-		File boneCsv = new File("./csv/bone-ids.csv");
-		String[] boneNames = getBoneNames(boneCsv);
-		if (boneNames == null) {
-			System.out.println("ERROR: " + boneCsv + " does NOT point to the required bone names CSV!");
+		File boneCsv = new File("./res/bone-ids.csv"), charaCsv = new File("./res/chara-names.csv");
+		String[] boneNames = getRows(boneCsv), charaNames = getRows(charaCsv), dirTypes = { "Target", "Source" };
+		if (boneNames == null || charaNames == null) {
+			System.out.println("ERROR: No character and/or bone names were found!");
 			System.exit(1);
 		}
-		String helpText = "USAGE: java -jar animolto.jar \"path/to/tgt/mdl/pak\" \"path/to/src/mdl/pak\" \"path/to/folder/with/src/anms/or/cmas\"";
+		String charaNameStart = charaNames[0], charaNameEnd = charaNames[charaNames.length - 1];
+		String helpText = "USAGE: java -jar animolto.jar arg0 arg1 arg2\n"
+		+ "* arg0: tgt-chara-id OR \"path/to/tgt/mdl/pak\"\n* arg1: src-tgt-id OR \"path/to/src/mdl/pak\"\n"
+		+ "* arg2: \"path/to/folder/with/src/anms/or/cmas\"\n";
+		helpText += "arg0 and arg1 must range from 0 [" +  charaNameStart + "] to " + (charaNames.length - 1) + " [" + charaNameEnd + "].";
 		if (args.length > 0) {
 			if (args[0].equals("-h")) {
 				System.out.println(helpText);
@@ -26,11 +64,15 @@ public class Main {
 			}
 		}
 		if (args.length > 2) {
-			float[] colVals = { 1 , 1 };
+			boolean bigEndian = false;
+			float[] colVals = { 1 , 1 }, dstXyz = null, srcXyz = null;
+			int numEditedFiles = 0;
+			int[] charaIds = new int[2];
 			File[] srcRefs = null, files = new File[3];
 			CharaAnm[] anms = null;
 			CharaCma[] cmas = null;
 			CharaPak[] paks = new CharaPak[2];
+			CharaData cd = null;
 			long start = System.currentTimeMillis();
 			for (int fileCnt = 0; fileCnt < files.length; fileCnt++) {
 				files[fileCnt] = new File(args[fileCnt].replace("?", ""));
@@ -47,9 +89,8 @@ public class Main {
 						colVals[pakIdx] = paks[pakIdx].getCollisionX();
 					}
 				}
-				else {
-					boolean bigEndian = false;
-					if (fileCnt == 2) bigEndian = paks[1].isInBigEndian();
+				else if (files[fileCnt].isDirectory()) {
+					if (fileCnt == 2 && paks[1] != null) bigEndian = paks[1].isInBigEndian();
 					srcRefs = files[fileCnt].listFiles((dir, name) -> name.toLowerCase().endsWith(".anm"));
 					if (srcRefs.length != 0) {
 						anms = new CharaAnm[srcRefs.length];
@@ -75,13 +116,29 @@ public class Main {
 						}
 					}
 				}
+				else {
+					if (args[fileCnt].matches("\\d+")) {
+						cd = new CharaData();
+						charaIds[fileCnt % 2] = Integer.parseUnsignedInt(args[fileCnt]);
+						if (charaIds[fileCnt % 2] > 160) charaIds[fileCnt % 2] = 160;
+						colVals[fileCnt % 2] = cd.getColX(charaIds[fileCnt % 2]);
+						System.out.println(dirTypes[fileCnt % 2] + ": " + charaNames[charaIds[fileCnt % 2]]);
+					}
+					else {
+						System.out.println("ERROR: " + args[fileCnt] + " is not a valid character ID!");
+						System.exit(4);
+					}
+				}
 			}
 			String logDateTime = new SimpleDateFormat(DT_FORMAT).format(new Date());
 			new File("./log/").mkdir();
 			File log = new File("./log/animolto-" + logDateTime + ".log");
 			FileWriter fw = new FileWriter(log);
 			String out = "";
-			boolean bigEndian = paks[1].isInBigEndian();
+			if (paks[1] != null) {
+				bigEndian = paks[1].isInBigEndian();
+				cd = new CharaData();
+			}
 			float coefficient = colVals[0] / colVals[1];
 			if (anms != null) {
 				for (int anmCnt = 0; anmCnt < anms.length; anmCnt++) {
@@ -94,10 +151,12 @@ public class Main {
 					for (int boneId: boneIds) {
 						if (boneId != 0) {
 							CharaAnm newAnm = new CharaAnm(srcRefs[anmCnt], bigEndian);
-							float[] srcBoneCoords = paks[0].getPositions(boneId), dstBoneCoords = paks[1].getPositions(boneId);
-							String anmResult = newAnm.writeNewCoordinates(coefficient, srcBoneCoords, dstBoneCoords, boneNames[boneId], boneId);
+							srcXyz = paks[0] != null ? paks[0].getPositions(boneId) : ValueHandler.getValArray(cd.getBoneDataFromId(boneId, charaIds[0]), bigEndian);
+							dstXyz = paks[1] != null ? paks[1].getPositions(boneId) : ValueHandler.getValArray(cd.getBoneDataFromId(boneId, charaIds[1]), bigEndian);
+							String anmResult = newAnm.writeNewCoordinates(coefficient, srcXyz, dstXyz, boneNames[boneId], boneId);
 							System.out.println(anmResult);
 							out += anmResult;
+							numEditedFiles++;
 						}
 					}
 				}
@@ -112,37 +171,15 @@ public class Main {
 					String cmaResult = cmas[cmaCnt].writeNewOrdinates(coefficient);
 					System.out.println(cmaResult);
 					out += cmaResult;
+					numEditedFiles++;
 				}
 			}
 			fw.write(out);
 			fw.close();
 			long end = System.currentTimeMillis();
-			System.out.printf("TIME: %.3f seconds.\n", (end - start) / 1000.0);
+			String fileType = anms != null ? "ANM" : "CMA";
+			System.out.printf("SUCCESS: %d %s files edited in %.3f seconds.\n", numEditedFiles, fileType, (end - start) / 1000.0);
 		}
-		else Program.launch(boneNames);
-	}
-	
-	private static String[] getBoneNames(File boneCsv) throws IOException {
-		String[] boneNames = new String[CharaPak.MAX_NUM_BONES];
-		if (boneCsv.exists()) {
-			Scanner sc = new Scanner(boneCsv);
-			if (sc.hasNextLine()) {
-				if (!sc.nextLine().equals("id,name")) {
-					sc.close();
-					return null;
-				}
-			}
-			int lineCnt = 0;
-			while (sc.hasNextLine()) {
-				if (lineCnt > boneNames.length) break;
-				String line = sc.nextLine();
-				String[] lineArray = line.split(",");
-				if (lineArray.length == 2) boneNames[lineCnt] = lineArray[1];
-				lineCnt++;
-			}
-			sc.close();
-			return boneNames;
-		}
-		return null;
-	}
+		else Program.launch(boneNames, charaNames);
+	}	
 }
